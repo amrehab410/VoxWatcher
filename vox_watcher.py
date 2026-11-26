@@ -5,7 +5,8 @@ Watches one or more VOX movie pages (e.g. https://egy.voxcinemas.com/movies/<slu
 and sends you a Telegram message when new showtimes appear (i.e. booking opens).
 
 Setup:
-  pip install requests beautifulsoup4
+  pip install requests beautifulsoup4 curl_cffi playwright
+  python -m playwright install chromium
   1. In Telegram, talk to @BotFather -> /newbot -> copy the BOT TOKEN.
   2. Send any message to your new bot, then open
      https://api.telegram.org/bot<TOKEN>/getUpdates  and copy "chat":{"id": ...}
@@ -21,6 +22,13 @@ from pathlib import Path
 import requests
 from bs4 import BeautifulSoup
 
+# curl_cffi makes the request look like a real Chrome browser (helps with
+# sites that block scripts). Falls back to plain requests if not installed.
+try:
+    from curl_cffi import requests as cffi_requests
+except ImportError:
+    cffi_requests = None
+
 # ---------------- CONFIG ----------------
 # Read from environment variables if set (e.g. GitHub Actions secrets)
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "PUT_YOUR_BOT_TOKEN_HERE")
@@ -35,7 +43,12 @@ MOVIES = [
 ]
 
 # Optional: only alert for these cinemas (text match on the page), [] = any cinema
-CINEMA_FILTER = []          # e.g. ["Mall of Egypt", "City Centre Almaza"]
+CINEMA_FILTER = ["Almaza"]  # e.g. ["Mall of Egypt", "City Centre Almaza"]
+
+# True = open the page in a real Chrome window via Playwright (most reliable
+# against blocking). Needs: pip install playwright && python -m playwright install chromium
+USE_BROWSER = True
+SHOW_BROWSER = False        # set True to watch the browser window (helps if headless is blocked)
 
 CHECK_EVERY_SECONDS = 300   # 5 minutes - keep it polite, don't hammer the site
 STATE_FILE = Path(__file__).with_name("vox_state.json")
@@ -60,11 +73,29 @@ def send_telegram(text: str) -> None:
         print("Telegram error:", e)
 
 
+def fetch_html(url: str) -> str:
+    if USE_BROWSER:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=not SHOW_BROWSER)
+            page = browser.new_page(user_agent=HEADERS["User-Agent"], locale="en-US")
+            page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+            page.wait_for_timeout(5000)   # let showtimes load
+            html = page.content()
+            browser.close()
+            return html
+    if cffi_requests:
+        r = cffi_requests.get(url, impersonate="chrome", timeout=30)
+    else:
+        print("WARNING: curl_cffi not installed, using plain requests")
+        r = requests.get(url, headers=HEADERS, timeout=30)
+    r.raise_for_status()
+    return r.text
+
+
 def get_showtimes(url: str) -> set[str]:
     """Return a set of 'cinema | time' strings found on the movie page."""
-    r = requests.get(url, headers=HEADERS, timeout=30)
-    r.raise_for_status()
-    soup = BeautifulSoup(r.text, "html.parser")
+    soup = BeautifulSoup(fetch_html(url), "html.parser")
 
     # The showtimes block is under a "<Movie> - Showtimes" heading.
     # We walk the page text line by line: a line containing "VOX" / cinema name

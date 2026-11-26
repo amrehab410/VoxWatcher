@@ -18,7 +18,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - run: pip install requests beautifulsoup4
+      - name: Install dependencies
+        run: |
+          pip install requests beautifulsoup4 curl_cffi playwright
+          python -m playwright install --with-deps chromium
 
       - name: Check VOX showtimes
         env:
